@@ -156,8 +156,8 @@ def _split_shinsei_row(row):
     return [col for col in re.split(r'\s+', row.strip()) if col != '']
 
 
-def _load_shinsei_mappings(mapping_path):
-    """Load Shinsei keyword mappings (supports move-to/move-from)."""
+def _load_transfer_mappings(mapping_path):
+    """Load keyword mappings with optional move-to/move-from instructions."""
     if not os.path.exists(mapping_path):
         return []
 
@@ -169,7 +169,7 @@ def _load_shinsei_mappings(mapping_path):
                 continue
 
             parts = [p.strip() for p in stripped.split(',')]
-            if len(parts) < 2:
+            if len(parts) < 2 or not parts[0]:
                 continue
 
             keyword = parts[0]
@@ -203,7 +203,7 @@ def _load_shinsei_mappings(mapping_path):
     return mappings
 
 
-def _match_shinsei_mapping(text, mappings):
+def _match_transfer_mapping(text, mappings):
     """Return first mapping that matches text."""
     normalized_content = _normalize_for_match(text)
     for m in mappings:
@@ -926,7 +926,7 @@ def shinsei_upload(request):
         c_default = Category.objects.get(pk=cid)
         pm = Pmethod.objects.get(pk=PM_SHINSEI_ID)
 
-        shinsei_mappings = _load_shinsei_mappings(
+        shinsei_mappings = _load_transfer_mappings(
             SHINSEI_CATEGORY_MAPPING_FNAME)
         category_cache = {}
         pmethod_cache = {}
@@ -987,7 +987,7 @@ def shinsei_upload(request):
             # category is determined primarily from the last column, but include
             # description to widen the hit surface for mappings.
             match_text = ' '.join([t for t in (detail_text, desc) if t])
-            mapping = _match_shinsei_mapping(match_text, shinsei_mappings)
+            mapping = _match_transfer_mapping(match_text, shinsei_mappings)
 
             def _get_category(cid):
                 if cid is None:
@@ -1328,12 +1328,19 @@ def _card_upload(request, dcard=False):
         c_default = Category.objects.get(pk=request.POST['c'])
         pm = Pmethod.objects.get(pk=PM_PAYPAYCARD_ID)
 
-    keyword_category_mappings = _load_keyword_category_mapping(
-        'mapping_dcard_category.txt' if dcard else PAYPAY_CATEGORY_MAPPING_FNAME)
+    if dcard:
+        transfer_mappings = _load_transfer_mappings('mapping_dcard_category.txt')
+        keyword_category_mappings = [
+            (rule['keyword'], rule['category_id'], rule['normalized_keyword'])
+            for rule in transfer_mappings if not rule['move_type']
+        ]
+        payment_method_cache = {}
+    else:
+        keyword_category_mappings = _load_keyword_category_mapping(
+            PAYPAY_CATEGORY_MAPPING_FNAME)
     category_cache = {}
 
     trans_list = []
-    tmpid = 1
 
     reader = csv.reader(io.StringIO(content))
     date_col, name_col, amount_col = (3, 4, 5) if dcard else (0, 1, 5)
@@ -1358,32 +1365,48 @@ def _card_upload(request, dcard=False):
         if dcard and not name:
             continue
 
-        trans = TransUi()
-        trans.id = tmpid
-        tmpid += 1
-        trans.date = date
-        trans.name = name
-        trans.expense = expense_val
+        mapping = _match_transfer_mapping(name, transfer_mappings) if dcard else None
+        if mapping and mapping['move_type']:
+            target_id = mapping['move_method_id']
+            if target_id not in payment_method_cache:
+                payment_method_cache[target_id] = payment_methods.filter(pk=target_id).first()
+            target = payment_method_cache[target_id]
+            if target is None or target == pm:
+                context['error_message'] = (
+                    '振替設定「{}」に、明細の支払方法とは別の自分の支払方法IDを指定してください。'
+                    .format(mapping['keyword']))
+                return render(request, 'trans/card_upload.html', context)
 
-        match_text = name
-        trans.category = _resolve_category_from_content(
-            match_text,
-            c_default,
-            keyword_category_mappings,
-            category_cache,
-        ) or c_default
-        trans.pmethod = pm
-        trans.share_type = SHARE_TYPES_SHARE
-        trans.memo = ''
+            if C_MOVE_ID not in category_cache:
+                category_cache[C_MOVE_ID] = Category.objects.filter(pk=C_MOVE_ID).first()
+            category = category_cache[C_MOVE_ID]
+            if category is None:
+                context['error_message'] = '振替カテゴリ（ID: {}）が見つかりません。'.format(C_MOVE_ID)
+                return render(request, 'trans/card_upload.html', context)
 
-        checktranslist = Trans.objects.filter(
-            date=trans.date, expense=trans.expense, pmethod=pm)
-        if dcard:
-            checktranslist = checktranslist.filter(user=request.user, name=trans.name)
-        if checktranslist.exists():
-            trans.selected = False
+            if mapping['move_type'] == 'move-to':
+                source, destination = pm, target
+            else:
+                source, destination = target, pm
+            amount_abs = abs(expense_val)
+            entries = [(source, amount_abs), (destination, -amount_abs)]
+        else:
+            category = _resolve_category_from_content(
+                name, c_default, keyword_category_mappings, category_cache)
+            entries = [(pm, expense_val)]
 
-        trans_list.append(trans)
+        for entry_method, entry_amount in entries:
+            trans = TransUi(
+                id=len(trans_list) + 1, date=date, name=name, expense=entry_amount,
+                category=category, pmethod=entry_method, share_type=SHARE_TYPES_SHARE,
+                memo='',
+            )
+            existing = Trans.objects.filter(
+                date=date, expense=entry_amount, pmethod=entry_method)
+            if dcard:
+                existing = existing.filter(user=request.user, name=name)
+            trans.selected = not existing.exists()
+            trans_list.append(trans)
 
     if dcard and not trans_list:
         context['error_message'] = 'No valid dカード transactions found.'
