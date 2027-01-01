@@ -1,11 +1,13 @@
 FROM python:3.6
-#FROM python:2
-#FROM python:3
-ENV PYTHONUNBUFFERED 1
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-       swig libssl-dev dpkg-dev netcat-traditional nginx \
-       libpq-dev python-dev-is-python3 gcc \
+ENV PYTHONUNBUFFERED=1
+
+# Bullseye has been archived. The full Python image already has the build tools.
+RUN printf '%s\n' \
+       'deb https://archive.debian.org/debian bullseye main' \
+       'deb https://archive.debian.org/debian-security bullseye-security main' \
+       > /etc/apt/sources.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends nginx \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir /code
 WORKDIR /code
