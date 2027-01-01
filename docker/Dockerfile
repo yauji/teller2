@@ -2,11 +2,11 @@ FROM python:3.6
 #FROM python:2
 #FROM python:3
 ENV PYTHONUNBUFFERED 1
-RUN apt-get update
-RUN apt-get install -y swig libssl-dev dpkg-dev netcat-traditional
-RUN apt-get install -y nginx
-#RUN apt-get update && apt-get install -y libpq-dev python-dev gcc
-RUN apt-get update && apt-get install -y libpq-dev python-dev-is-python3 gcc
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       swig libssl-dev dpkg-dev netcat-traditional nginx \
+       libpq-dev python-dev-is-python3 gcc \
+    && rm -rf /var/lib/apt/lists/*
 RUN mkdir /code
 WORKDIR /code
 ADD requirements.txt /code/

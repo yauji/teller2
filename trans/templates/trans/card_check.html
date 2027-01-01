@@ -3,9 +3,9 @@
 
 {% block contents %}
 
-PayPay card record registeror - check
+{{ card_name }} record registeror - check
 
-<form action="{% url 'trans:suica_check' %}" method="POST">
+<form action="{% url check_url %}" method="POST">
   {% csrf_token %}
 
   <table border="1" class="table table-striped" id="tablelist">
