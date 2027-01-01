@@ -22,6 +22,8 @@
 資金振替 NET,101,move-to,207
 SMBC(ｽﾐｼﾝSBIﾈﾂ,101,move-to,305
 SMBC(ﾄﾞｺﾓSM,101,move-to,305
+ﾄﾞｺﾓSM,101,move-to,305
+ﾐﾂｲｽﾐﾄﾓ,101,move-to,312
 APｱﾌﾟﾗｽ,101,move-to,313
 ｴｽｴﾑﾋﾞ-ｼ-ｼﾝﾀｸ,101,move-to,315
 その他資金振替,101,move-from,206
