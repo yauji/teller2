@@ -8,8 +8,11 @@ import re
 import unicodedata
 import logging
 
-from django.shortcuts import render, redirect
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
+from django.shortcuts import get_object_or_404, render, redirect
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from ..models import Trans, PmethodGroup, Pmethod, CategoryGroup, Category
 from .base import (
@@ -381,7 +384,7 @@ def suica_check(request):
     return redirect('/t/')
 
 
-def suica_jaccs_register(request):
+def suica_jaccs_register(request, payment_methods=None):
     # checked trans
     tids = request.POST.getlist('tids')
     dates = request.POST.getlist('dates')
@@ -392,12 +395,15 @@ def suica_jaccs_register(request):
     memos = request.POST.getlist('memos')
     share_types = request.POST.getlist('share_types')
 
+    if payment_methods is None:
+        payment_methods = Pmethod.objects.all()
+    earliest_by_method = {}
     i = 1
     for expense in expenses:
         if str(i) in tids:
-            date = datetime.datetime.strptime(dates[i-1], '%Y/%m/%d')
+            date = _make_aware(datetime.datetime.strptime(dates[i-1], '%Y/%m/%d'))
             c = Category.objects.get(pk=cs[i-1])
-            pm = Pmethod.objects.get(pk=pmethods[i-1])
+            pm = get_object_or_404(payment_methods, pk=pmethods[i-1])
 
             trans = Trans(date=date,
                           name=names[i-1],
@@ -409,9 +415,13 @@ def suica_jaccs_register(request):
                           share_type=share_types[i-1],
                           )
             trans.save()
+            earliest = earliest_by_method.get(pm.pk)
+            if earliest is None or trans.date < earliest.date:
+                earliest_by_method[pm.pk] = trans
 
         i += 1
-    update_balance(trans)
+    for trans in earliest_by_method.values():
+        update_balance(trans)
 
 
 # --- jaccs ----
@@ -1269,6 +1279,15 @@ def csv_check(request):
 
 def paypay_upload(request):
     """Upload PayPay card CSV and map categories by keyword (like JACCS)."""
+    return _card_upload(request)
+
+
+@login_required(login_url='/login/')
+def dcard_upload(request):
+    return _card_upload(request, dcard=True)
+
+
+def _card_upload(request, dcard=False):
     categorygroup_list = CategoryGroup.objects.order_by('order')
 
     category_list = []
@@ -1277,53 +1296,67 @@ def paypay_upload(request):
         clist = Category.objects.filter(group=cg).order_by('order')
         category_list.extend(clist)
 
+    context = {'categorygroup_list': categorygroup_list,
+               'category_list': category_list,
+               'card_name': 'dカード' if dcard else 'PayPay card'}
+    if dcard:
+        payment_methods = Pmethod.objects.filter(group__user=request.user).order_by(
+            'group__order', 'order', 'pk')
+        context['payment_methods'] = payment_methods
+        context['select_payment_method'] = True
     if request.method == 'GET':
-        context = {'categorygroup_list': categorygroup_list,
-                   'category_list': category_list,
-                   }
-        return render(request, 'trans/paypay_upload.html', context)
+        return render(request, 'trans/card_upload.html', context)
 
     if not request.FILES.get('file'):
-        context = {'categorygroup_list': categorygroup_list,
-                   'category_list': category_list,
-                   'error_message': 'File is mandatory.',
-                   }
-        return render(request, 'trans/paypay_upload.html', context)
+        context['error_message'] = 'File is mandatory.'
+        return render(request, 'trans/card_upload.html', context)
 
     content = _read_uploaded_text(request.FILES['file'])
 
-    # get default cate, pmethod
-    cid = int(request.POST['c'])
-    c_default = Category.objects.get(pk=cid)
-    pm = Pmethod.objects.get(pk=PM_PAYPAYCARD_ID)
+    if dcard:
+        category_id = request.POST.get('c', '')
+        c_default = Category.objects.filter(pk=category_id).first() if category_id.isdecimal() else None
+        if c_default is None:
+            context['error_message'] = 'Select a default category.'
+            return render(request, 'trans/card_upload.html', context)
+        pm_id = request.POST.get('pm', '')
+        pm = payment_methods.filter(pk=pm_id).first() if pm_id.isdecimal() else None
+        if pm is None:
+            context['error_message'] = 'Select a payment method.'
+            return render(request, 'trans/card_upload.html', context)
+    else:
+        c_default = Category.objects.get(pk=request.POST['c'])
+        pm = Pmethod.objects.get(pk=PM_PAYPAYCARD_ID)
 
     keyword_category_mappings = _load_keyword_category_mapping(
-        PAYPAY_CATEGORY_MAPPING_FNAME)
+        'mapping_dcard_category.txt' if dcard else PAYPAY_CATEGORY_MAPPING_FNAME)
     category_cache = {}
 
     trans_list = []
     tmpid = 1
 
     reader = csv.reader(io.StringIO(content))
+    date_col, name_col, amount_col = (3, 4, 5) if dcard else (0, 1, 5)
     for row in reader:
-        if not row:
-            continue
-        if row[0].startswith('利用日'):
-            continue
-        if len(row) < 6:
+        if len(row) < (10 if dcard else 6):
             continue
 
         try:
-            parsed_date = datetime.datetime.strptime(row[0].strip(), '%Y/%m/%d')
+            parsed_date = datetime.datetime.strptime(row[date_col].strip(), '%Y/%m/%d')
             date = _make_aware(parsed_date)
+            amount = row[amount_col].strip()
+            if dcard:
+                if not re.fullmatch(r'-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)', amount):
+                    continue
+                expense_val = int(amount.replace(',', ''))
+            else:
+                expense_val = int(_clean_amount(amount))
         except ValueError:
             continue
 
-        name = row[1].strip()
-        expense_raw = _clean_amount(row[5])
-        if expense_raw == '':
+        name = row[name_col].strip()
+        if dcard and not name:
             continue
-        expense_val = int(expense_raw)
 
         trans = TransUi()
         trans.id = tmpid
@@ -1345,10 +1378,16 @@ def paypay_upload(request):
 
         checktranslist = Trans.objects.filter(
             date=trans.date, expense=trans.expense, pmethod=pm)
-        if len(checktranslist) > 0:
+        if dcard:
+            checktranslist = checktranslist.filter(user=request.user, name=trans.name)
+        if checktranslist.exists():
             trans.selected = False
 
         trans_list.append(trans)
+
+    if dcard and not trans_list:
+        context['error_message'] = 'No valid dカード transactions found.'
+        return render(request, 'trans/card_upload.html', context)
 
     category_list = []
     if len(categorygroup_list) > 0:
@@ -1382,15 +1421,21 @@ def paypay_upload(request):
                 id__in=missing_ids).order_by('group__order', 'order')
             category_list.extend(list(missing_categories))
 
-    context = {'categorygroup_list': categorygroup_list,
-               'category_list': category_list,
-               'trans_list': trans_list,
-               }
-    return render(request, 'trans/paypay_check.html', context)
+    context.update(category_list=category_list, trans_list=trans_list,
+                   check_url='trans:dcard_check' if dcard else 'trans:suica_check')
+    return render(request, 'trans/card_check.html', context)
 
 
 def paypay_check(request):
     suica_jaccs_register(request)
+    return redirect('/t/')
+
+
+@login_required(login_url='/login/')
+@require_POST
+@transaction.atomic
+def dcard_check(request):
+    suica_jaccs_register(request, Pmethod.objects.filter(group__user=request.user))
     return redirect('/t/')
 
 

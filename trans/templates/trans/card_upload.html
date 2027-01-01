@@ -2,13 +2,23 @@
 
 {% block contents %}
 
-PayPay card record registeror
+{{ card_name }} record registeror
 
 {% if error_message %}<p><strong>{{ error_message }}</strong></p>{% endif %}
 
 <form method="POST" enctype="multipart/form-data">
   {% csrf_token %}
   <input type="file" name="file">
+
+  {% if select_payment_method %}
+  <label for="pm">Payment method</label>
+  <select name="pm" id="pm" required>
+    <option value="">Select a payment method</option>
+    {% for pm in payment_methods %}
+    <option value="{{ pm.id }}">{{ pm.group.name }} / {{ pm.name }}</option>
+    {% endfor %}
+  </select>
+  {% endif %}
 
   <label class="sr-only" for="inlineFormCustomSelect">Default category</label>
   <select  class="custom-select mb-2 mr-sm-2 mb-sm-0" name="cg" id="cg">

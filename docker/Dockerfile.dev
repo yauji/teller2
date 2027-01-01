@@ -2,13 +2,7 @@ FROM python:3.6
 
 ENV PYTHONUNBUFFERED 1
 
-# System packages needed to build psycopg2 and other Python deps
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-       libpq-dev \
-       python3-dev \
-       gcc \
-    && rm -rf /var/lib/apt/lists/*
+# The full Python image already includes gcc, Python headers and libpq-dev.
 
 WORKDIR /code
 

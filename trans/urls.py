@@ -31,6 +31,8 @@ urlpatterns = [
     re_path(r'^jaccs_check$', views.jaccs_check, name='jaccs_check'),
     re_path(r'^paypay_upload$', views.paypay_upload, name='paypay_upload'),
     re_path(r'^paypay_check$', views.paypay_check, name='paypay_check'),
+    re_path(r'^dcard_upload$', views.dcard_upload, name='dcard_upload'),
+    re_path(r'^dcard_check$', views.dcard_check, name='dcard_check'),
 
     # rakuten card
     re_path(r'^rakutencard_upload$', views.rakutencard_upload,
